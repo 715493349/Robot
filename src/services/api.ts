@@ -1,4 +1,6 @@
 import type {
+  ActionSequenceRecord,
+  ActionSequenceStep,
   AuditLogRecord,
   AuthStatusResponse,
   DiagnosticReport,
@@ -152,6 +154,31 @@ class ApiClient {
 
   getAuditLogs(robotId: RobotModelId): Promise<{ logs: AuditLogRecord[] }> {
     return this.request<{ logs: AuditLogRecord[] }>(`/api/robots/${robotId}/logs`);
+  }
+
+  getSequences(robotId?: RobotModelId): Promise<{ sequences: ActionSequenceRecord[] }> {
+    const query = robotId ? `?robotId=${encodeURIComponent(robotId)}` : '';
+    return this.request<{ sequences: ActionSequenceRecord[] }>(`/api/sequences${query}`);
+  }
+
+  createSequence(payload: {
+    robotId: RobotModelId;
+    name: string;
+    description?: string;
+    steps: ActionSequenceStep[];
+  }): Promise<{ sequence: ActionSequenceRecord }> {
+    return this.request<{ sequence: ActionSequenceRecord }>('/api/sequences', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  executeSequence(seqId: string): Promise<{ ok: boolean }> {
+    return this.request<{ ok: boolean }>(`/api/sequences/${seqId}/execute`, { method: 'POST' });
+  }
+
+  deleteSequence(seqId: string): Promise<{ ok: boolean }> {
+    return this.request<{ ok: boolean }>(`/api/sequences/${seqId}`, { method: 'DELETE' });
   }
 }
 

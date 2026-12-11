@@ -260,6 +260,35 @@ export function RobotViewport3D({
     let currentRig: RobotRig = activeModelId === 'g1-edu-01' ? buildG1Rig() : buildGo2Rig();
     scene.add(currentRig.root);
 
+    // 3D LiDAR Point-Cloud Ring (real-time SLAM perception visualization)
+    const cloudCount = 360;
+    const cloudPos = new Float32Array(cloudCount * 3);
+    const cloudCol = new Float32Array(cloudCount * 3);
+    for (let i = 0; i < cloudCount; i++) {
+      const angle = (i / cloudCount) * Math.PI * 2;
+      const ringIdx = i % 3;
+      const baseRadius = 1.05 + ringIdx * 0.45 + Math.sin(angle * 5 + ringIdx) * 0.16;
+      const height = ringIdx === 0 ? 0.04 : ringIdx === 1 ? 0.18 + Math.abs(Math.sin(angle * 3)) * 0.25 : 0.08;
+      cloudPos[i * 3] = Math.cos(angle) * baseRadius;
+      cloudPos[i * 3 + 1] = height;
+      cloudPos[i * 3 + 2] = Math.sin(angle) * baseRadius;
+      cloudCol[i * 3] = ringIdx === 1 ? 0.22 : 0.06;
+      cloudCol[i * 3 + 1] = ringIdx === 1 ? 0.74 : 0.65;
+      cloudCol[i * 3 + 2] = 0.98;
+    }
+    const cloudGeo = new THREE.BufferGeometry();
+    cloudGeo.setAttribute('position', new THREE.BufferAttribute(cloudPos, 3));
+    cloudGeo.setAttribute('color', new THREE.BufferAttribute(cloudCol, 3));
+    const cloudMat = new THREE.PointsMaterial({
+      size: 0.024,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+    });
+    const lidarCloud = new THREE.Points(cloudGeo, cloudMat);
+    scene.add(lidarCloud);
+
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
     }
@@ -394,9 +423,14 @@ export function RobotViewport3D({
       controls.autoRotateSpeed = 1.4;
       controls.update();
 
-      // Update LiDAR visibility & Headlight intensity
+      // Update LiDAR visibility, point cloud sweep & Headlight intensity
+      const lidarOn = state.lidarActive && state.posture !== 'estop';
       if (currentRig.lidarBeam) {
-        currentRig.lidarBeam.visible = state.lidarActive && state.posture !== 'estop';
+        currentRig.lidarBeam.visible = lidarOn;
+      }
+      lidarCloud.visible = lidarOn;
+      if (lidarOn) {
+        lidarCloud.rotation.y += delta * 0.9;
       }
       if (currentRig.headlightMat) {
         currentRig.headlightMat.emissiveIntensity =
@@ -459,6 +493,8 @@ export function RobotViewport3D({
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       controls.dispose();
       currentRig.dispose();
+      cloudGeo.dispose();
+      cloudMat.dispose();
       floorGeo.dispose();
       floorMat.dispose();
       gridTex.dispose();

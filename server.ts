@@ -111,6 +111,17 @@ db.exec(`
     checks_json TEXT NOT NULL,
     created_at TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS action_sequences (
+    id TEXT PRIMARY KEY,
+    robot_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL,
+    steps_json TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (robot_id) REFERENCES robots(id) ON DELETE CASCADE
+  );
 `);
 
 function hashPassword(password: string): string {
@@ -698,6 +709,64 @@ function seedInitialHardwareData(): void {
 
 seedInitialHardwareData();
 
+function seedInitialSequences(): void {
+  const seqCount = db.prepare('SELECT COUNT(*) AS cnt FROM action_sequences').get() as { cnt: number };
+  if (seqCount.cnt > 0) return;
+
+  const now = new Date().toISOString();
+  const insertSeq = db.prepare(`
+    INSERT INTO action_sequences (id, robot_id, name, description, steps_json, created_by, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  insertSeq.run(
+    'seq-g1-demo-01',
+    'g1-edu-01',
+    '迎宾交互与全身平衡展示',
+    '站立唤醒 → 右臂 Dex3-1 挥手问候 → 太极重心舒展 → 恢复稳态站立',
+    JSON.stringify([
+      { posture: 'stand', label: '稳态站立准备', durationSec: 2 },
+      { posture: 'greet', label: 'Dex3-1 挥手致意', durationSec: 4 },
+      { posture: 'stretch', label: '全身协调舒展', durationSec: 4 },
+      { posture: 'stand', label: '复位待命姿态', durationSec: 2 },
+    ]),
+    'system',
+    now,
+  );
+
+  insertSeq.run(
+    'seq-g1-patrol-02',
+    'g1-edu-01',
+    '动态行走与半蹲储能测试',
+    '双足动态行走 → 越障高抬腿 → 深蹲平衡缓冲 → 恢复站立',
+    JSON.stringify([
+      { posture: 'trot', label: '双足动态行走', durationSec: 4 },
+      { posture: 'climb', label: '越障高抬腿步态', durationSec: 3 },
+      { posture: 'crouch', label: '120 N·m 膝关节半蹲缓冲', durationSec: 3 },
+      { posture: 'stand', label: '起身平衡锁定', durationSec: 2 },
+    ]),
+    'system',
+    now,
+  );
+
+  insertSeq.run(
+    'seq-go2-patrol-01',
+    'go2-pro-01',
+    '四足巡检与作揖交互序列',
+    'AI 自适应小跑 → 越障爬坡 → 前足作揖交互 → 趴下低功耗待机',
+    JSON.stringify([
+      { posture: 'trot', label: 'AI 自适应对角小跑', durationSec: 4 },
+      { posture: 'climb', label: '越障高步态测试', durationSec: 3 },
+      { posture: 'greet', label: '前右腿抬起作揖', durationSec: 3 },
+      { posture: 'crouch', label: '卧姿低功耗待命', durationSec: 2 },
+    ]),
+    'system',
+    now,
+  );
+}
+
+seedInitialSequences();
+
 function buildBmsCells(totalVoltage: number, baseTemp: number, count: number) {
   const perCell = totalVoltage / count;
   const cells = [];
@@ -1218,6 +1287,100 @@ async function startServer(): Promise<void> {
     }
     db.prepare('DELETE FROM missions WHERE id = ?').run(missionId);
     logAudit(String(row.robot_id), req.authUser!.username, 'MISSION_DELETE', `删除任务 "${row.title}"`);
+    res.json({ ok: true });
+  });
+
+  // Action Sequences Choreography Routes
+  app.get('/api/sequences', (req: Request, res: Response) => {
+    const robotId = typeof req.query.robotId === 'string' ? req.query.robotId : null;
+    const rows = (robotId
+      ? db.prepare('SELECT * FROM action_sequences WHERE robot_id = ? ORDER BY created_at DESC').all(robotId)
+      : db.prepare('SELECT * FROM action_sequences ORDER BY created_at DESC').all()) as Array<Record<string, unknown>>;
+
+    res.json({
+      sequences: rows.map((s) => ({
+        id: String(s.id),
+        robotId: String(s.robot_id),
+        name: String(s.name),
+        description: String(s.description),
+        steps: JSON.parse(String(s.steps_json)),
+        createdBy: String(s.created_by),
+        createdAt: String(s.created_at),
+      })),
+    });
+  });
+
+  app.post('/api/sequences', requireAuth, (req: AuthedRequest, res: Response) => {
+    const { robotId, name, description, steps } = req.body ?? {};
+    if (typeof robotId !== 'string' || typeof name !== 'string' || !name.trim() || !Array.isArray(steps) || steps.length === 0) {
+      res.status(400).json({ error: '请填写完整的动作序列名称并至少包含 1 个动作步骤' });
+      return;
+    }
+
+    const robotExists = db.prepare('SELECT id FROM robots WHERE id = ?').get(robotId);
+    if (!robotExists) {
+      res.status(404).json({ error: '目标机器人不存在' });
+      return;
+    }
+
+    const validPostures = ['stand', 'crouch', 'trot', 'climb', 'greet', 'stretch'];
+    const cleanSteps = steps
+      .slice(0, 12)
+      .map((st: Record<string, unknown>) => ({
+        posture: typeof st.posture === 'string' && validPostures.includes(st.posture) ? st.posture : 'stand',
+        label: typeof st.label === 'string' && st.label.trim() ? st.label.trim().slice(0, 32) : '动作步骤',
+        durationSec:
+          typeof st.durationSec === 'number' && Number.isFinite(st.durationSec)
+            ? Math.max(1, Math.min(20, Math.round(st.durationSec)))
+            : 3,
+      }));
+
+    const seqId = `seq-${Date.now().toString(36)}`;
+    const cleanName = name.trim().slice(0, 60);
+    const cleanDesc =
+      typeof description === 'string' && description.trim()
+        ? description.trim().slice(0, 140)
+        : cleanSteps.map((s) => s.label).join(' → ');
+    const now = new Date().toISOString();
+
+    db.prepare(`
+      INSERT INTO action_sequences (id, robot_id, name, description, steps_json, created_by, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(seqId, robotId, cleanName, cleanDesc, JSON.stringify(cleanSteps), req.authUser!.username, now);
+
+    logAudit(robotId, req.authUser!.username, 'SEQUENCE_CREATE', `新建动作编排 "${cleanName}" (${cleanSteps.length} 步)`);
+
+    res.status(201).json({
+      sequence: {
+        id: seqId,
+        robotId,
+        name: cleanName,
+        description: cleanDesc,
+        steps: cleanSteps,
+        createdBy: req.authUser!.username,
+        createdAt: now,
+      },
+    });
+  });
+
+  app.post('/api/sequences/:seqId/execute', requireAuth, (req: AuthedRequest, res: Response) => {
+    const row = db.prepare('SELECT * FROM action_sequences WHERE id = ?').get(req.params.seqId) as Record<string, unknown> | undefined;
+    if (!row) {
+      res.status(404).json({ error: '未找到指定动作序列' });
+      return;
+    }
+    logAudit(String(row.robot_id), req.authUser!.username, 'SEQUENCE_RUN', `执行动作序列 "${row.name}"`);
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/sequences/:seqId', requireAuth, (req: AuthedRequest, res: Response) => {
+    const row = db.prepare('SELECT * FROM action_sequences WHERE id = ?').get(req.params.seqId) as Record<string, unknown> | undefined;
+    if (!row) {
+      res.status(404).json({ error: '未找到指定动作序列' });
+      return;
+    }
+    db.prepare('DELETE FROM action_sequences WHERE id = ?').run(req.params.seqId);
+    logAudit(String(row.robot_id), req.authUser!.username, 'SEQUENCE_DELETE', `删除动作序列 "${row.name}"`);
     res.json({ ok: true });
   });
 

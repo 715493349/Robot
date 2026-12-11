@@ -1,13 +1,36 @@
 import { useState, type FormEvent } from 'react';
-import { Play, Pause, CheckCircle2, Trash2, Plus, Navigation, Compass, Activity } from 'lucide-react';
-import type { MissionRecord, RobotModelId, RobotUnit } from '../types/unitree';
+import {
+  Play,
+  Pause,
+  CheckCircle2,
+  Trash2,
+  Plus,
+  Navigation,
+  Compass,
+  Activity,
+  Radar,
+  ShieldCheck,
+  ListOrdered,
+  X,
+} from 'lucide-react';
+import { LidarSlamCanvas } from './LidarSlamCanvas';
+import type {
+  ActionSequenceRecord,
+  ActionSequenceStep,
+  MissionRecord,
+  RobotModelId,
+  RobotPosture,
+  RobotUnit,
+} from '../types/unitree';
 
 interface MissionsViewProps {
   robot: RobotUnit;
   missions: MissionRecord[];
+  sequences: ActionSequenceRecord[];
   isAuthenticated: boolean;
   onRequireAuth: () => void;
   onSelectGait: (gaitMode: string, posture?: RobotUnit['posture']) => Promise<void>;
+  onTogglePerception: (patch: { lidarActive?: boolean; obstacleAvoidance?: boolean }) => Promise<void>;
   onCreateMission: (payload: {
     robotId: RobotModelId;
     title: string;
@@ -17,6 +40,14 @@ interface MissionsViewProps {
   }) => Promise<void>;
   onUpdateMission: (missionId: string, status: MissionRecord['status']) => Promise<void>;
   onDeleteMission: (missionId: string) => Promise<void>;
+  onPlaySequence: (seq: ActionSequenceRecord) => Promise<void>;
+  onCreateSequence: (payload: {
+    robotId: RobotModelId;
+    name: string;
+    description?: string;
+    steps: ActionSequenceStep[];
+  }) => Promise<void>;
+  onDeleteSequence: (seqId: string) => Promise<void>;
 }
 
 const GAIT_PRESETS: Record<RobotModelId, Array<{ name: string; desc: string; posture: RobotUnit['posture'] }>> = {
@@ -48,15 +79,29 @@ const STATUS_LABELS: Record<MissionRecord['status'], string> = {
   completed: '已完成',
 };
 
+const STEP_POSTURE_OPTIONS: Array<{ posture: RobotPosture; label: string }> = [
+  { posture: 'stand', label: '稳态站立' },
+  { posture: 'greet', label: '挥手致意' },
+  { posture: 'trot', label: '小跑前进' },
+  { posture: 'climb', label: '高抬腿爬坡' },
+  { posture: 'stretch', label: '舒展伸懒腰' },
+  { posture: 'crouch', label: '低姿蹲伏' },
+];
+
 export function MissionsView({
   robot,
   missions,
+  sequences,
   isAuthenticated,
   onRequireAuth,
   onSelectGait,
+  onTogglePerception,
   onCreateMission,
   onUpdateMission,
   onDeleteMission,
+  onPlaySequence,
+  onCreateSequence,
+  onDeleteSequence,
 }: MissionsViewProps) {
   const [title, setTitle] = useState('');
   const [missionType, setMissionType] = useState<MissionRecord['missionType']>('patrol');
@@ -64,7 +109,20 @@ export function MissionsView({
   const [distanceM, setDistanceM] = useState(120);
   const [submitting, setSubmitting] = useState(false);
 
+  // Action Sequence Choreographer state
+  const [seqName, setSeqName] = useState('');
+  const [seqDesc, setSeqDesc] = useState('');
+  const [draftPosture, setDraftPosture] = useState<RobotPosture>('greet');
+  const [draftDuration, setDraftDuration] = useState(3);
+  const [draftSteps, setDraftSteps] = useState<ActionSequenceStep[]>([
+    { posture: 'stand', label: '稳态站立', durationSec: 2 },
+    { posture: 'greet', label: '挥手致意', durationSec: 3 },
+    { posture: 'stand', label: '稳态站立', durationSec: 2 },
+  ]);
+  const [savingSeq, setSavingSeq] = useState(false);
+
   const robotMissions = missions.filter((m) => m.robotId === robot.id);
+  const robotSequences = sequences.filter((s) => s.robotId === robot.id);
 
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
@@ -85,6 +143,34 @@ export function MissionsView({
       setTitle('');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleAddDraftStep = () => {
+    const label = STEP_POSTURE_OPTIONS.find((o) => o.posture === draftPosture)?.label ?? draftPosture;
+    const clampedSec = Math.max(1, Math.min(15, Number(draftDuration) || 2));
+    setDraftSteps((prev) => [...prev, { posture: draftPosture, label, durationSec: clampedSec }]);
+  };
+
+  const handleSaveSequence = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!isAuthenticated) {
+      onRequireAuth();
+      return;
+    }
+    if (!seqName.trim() || draftSteps.length === 0) return;
+    setSavingSeq(true);
+    try {
+      await onCreateSequence({
+        robotId: robot.id,
+        name: seqName.trim(),
+        description: seqDesc.trim() || undefined,
+        steps: draftSteps,
+      });
+      setSeqName('');
+      setSeqDesc('');
+    } finally {
+      setSavingSeq(false);
     }
   };
 
@@ -128,75 +214,135 @@ export function MissionsView({
       </section>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left: Gait Mode Presets */}
-        <section className="lg:col-span-5 rounded-2xl bg-[#111620] border border-white/8 p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="font-display text-base font-semibold text-slate-100 flex items-center gap-2">
-              <Compass className="w-4 h-4 text-sky-400" />
-              运动控制与步态模式
-            </h2>
-            <span className="text-xs text-slate-400">实时切换</span>
-          </div>
+        {/* Left Column: Gait Presets & Real-time SLAM Radar */}
+        <div className="lg:col-span-5 space-y-6">
+          <section className="rounded-2xl bg-[#111620] border border-white/8 p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-base font-semibold text-slate-100 flex items-center gap-2">
+                <Compass className="w-4 h-4 text-sky-400" />
+                运动控制与步态模式
+              </h2>
+              <span className="text-xs text-slate-400">实时切换</span>
+            </div>
 
-          <div className="space-y-2.5">
-            {GAIT_PRESETS[robot.id].map((preset) => {
-              const active = robot.gaitMode === preset.name;
-              return (
+            <div className="space-y-2.5">
+              {GAIT_PRESETS[robot.id].map((preset) => {
+                const active = robot.gaitMode === preset.name;
+                return (
+                  <button
+                    key={preset.name}
+                    type="button"
+                    onClick={() => {
+                      if (!isAuthenticated) {
+                        onRequireAuth();
+                        return;
+                      }
+                      onSelectGait(preset.name, preset.posture);
+                    }}
+                    className={`w-full text-left rounded-xl p-3.5 border transition-colors min-h-[56px] ${
+                      active
+                        ? 'bg-sky-500/12 border-sky-500/40 text-slate-100'
+                        : 'bg-[#0A0D12] border-white/8 text-slate-300 hover:border-white/20'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-semibold">{preset.name}</span>
+                      {active && <span className="text-xs font-medium text-sky-400 shrink-0">当前激活</span>}
+                    </div>
+                    <p className="text-xs text-slate-400 mt-1 leading-relaxed">{preset.desc}</p>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Attitude Telemetry Bar */}
+            <div className="pt-2 border-t border-white/8 space-y-2">
+              <div className="flex items-center gap-1.5 text-xs text-slate-400">
+                <Activity className="w-3.5 h-3.5 text-sky-400" />
+                <span>IMU 与足端力矩分布概览</span>
+              </div>
+              <div className="grid grid-cols-3 gap-2 text-center font-mono-tabular">
+                <div className="rounded-lg bg-[#0A0D12] border border-white/6 py-2 px-2">
+                  <div className="text-[11px] text-slate-500">俯仰 Pitch</div>
+                  <div className="text-xs font-semibold text-slate-200 mt-0.5">
+                    {robot.posture === 'stretch' ? '+12.4°' : robot.posture === 'greet' ? '-8.0°' : '+0.2°'}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-[#0A0D12] border border-white/6 py-2 px-2">
+                  <div className="text-[11px] text-slate-500">横滚 Roll</div>
+                  <div className="text-xs font-semibold text-slate-200 mt-0.5">0.0°</div>
+                </div>
+                <div className="rounded-lg bg-[#0A0D12] border border-white/6 py-2 px-2">
+                  <div className="text-[11px] text-slate-500">控制周期</div>
+                  <div className="text-xs font-semibold text-slate-200 mt-0.5">
+                    {robot.id === 'go2-pro-01' ? '500 Hz' : '1000 Hz'}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Real-time 2D SLAM Radar */}
+          <section className="rounded-2xl bg-[#111620] border border-white/8 p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-display text-base font-semibold text-slate-100 flex items-center gap-2">
+                <Radar className="w-4 h-4 text-sky-400" />
+                实时激光雷达 SLAM 避障视野
+              </h2>
+              <div className="flex items-center gap-2">
                 <button
-                  key={preset.name}
                   type="button"
                   onClick={() => {
                     if (!isAuthenticated) {
                       onRequireAuth();
                       return;
                     }
-                    onSelectGait(preset.name, preset.posture);
+                    onTogglePerception({ lidarActive: !robot.lidarActive });
                   }}
-                  className={`w-full text-left rounded-xl p-3.5 border transition-colors min-h-[56px] ${
-                    active
-                      ? 'bg-sky-500/12 border-sky-500/40 text-slate-100'
-                      : 'bg-[#0A0D12] border-white/8 text-slate-300 hover:border-white/20'
+                  className={`min-h-[36px] px-3 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors ${
+                    robot.lidarActive
+                      ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
+                      : 'bg-[#0A0D12] border-white/10 text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-semibold">{preset.name}</span>
-                    {active && <span className="text-xs font-medium text-sky-400 shrink-0">当前激活</span>}
-                  </div>
-                  <p className="text-xs text-slate-400 mt-1 leading-relaxed">{preset.desc}</p>
+                  <Radar className="w-3.5 h-3.5" />
+                  <span>{robot.lidarActive ? '雷达开启' : '雷达休眠'}</span>
                 </button>
-              );
-            })}
-          </div>
-
-          {/* Attitude Telemetry Bar */}
-          <div className="pt-2 border-t border-white/8 space-y-2">
-            <div className="flex items-center gap-1.5 text-xs text-slate-400">
-              <Activity className="w-3.5 h-3.5 text-sky-400" />
-              <span>IMU 与足端力矩分布概览</span>
-            </div>
-            <div className="grid grid-cols-3 gap-2 text-center font-mono-tabular">
-              <div className="rounded-lg bg-[#0A0D12] border border-white/6 py-2 px-2">
-                <div className="text-[11px] text-slate-500">俯仰 Pitch</div>
-                <div className="text-xs font-semibold text-slate-200 mt-0.5">
-                  {robot.posture === 'stretch' ? '+12.4°' : robot.posture === 'greet' ? '-8.0°' : '+0.2°'}
-                </div>
-              </div>
-              <div className="rounded-lg bg-[#0A0D12] border border-white/6 py-2 px-2">
-                <div className="text-[11px] text-slate-500">横滚 Roll</div>
-                <div className="text-xs font-semibold text-slate-200 mt-0.5">0.0°</div>
-              </div>
-              <div className="rounded-lg bg-[#0A0D12] border border-white/6 py-2 px-2">
-                <div className="text-[11px] text-slate-500">控制周期</div>
-                <div className="text-xs font-semibold text-slate-200 mt-0.5">
-                  {robot.id === 'go2-pro-01' ? '500 Hz' : '1000 Hz'}
-                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!isAuthenticated) {
+                      onRequireAuth();
+                      return;
+                    }
+                    onTogglePerception({ obstacleAvoidance: !robot.obstacleAvoidance });
+                  }}
+                  className={`min-h-[36px] px-3 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors ${
+                    robot.obstacleAvoidance
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                      : 'bg-[#0A0D12] border-white/10 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>{robot.obstacleAvoidance ? '避障激活' : '避障关闭'}</span>
+                </button>
               </div>
             </div>
-          </div>
-        </section>
 
-        {/* Right: Autonomous Waypoint Missions */}
-        <section className="lg:col-span-7 rounded-2xl bg-[#111620] border border-white/8 p-5 space-y-5">
+            <LidarSlamCanvas robot={robot} />
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+              <span>蓝点: 360° 轮廓点云 · 琥珀点: 识别障碍物 · 绿线: 规划避障路径</span>
+              <span className="font-mono-tabular text-slate-300">
+                {robot.id === 'g1-edu-01' ? 'Livox MID-360' : 'Unitree 4D L1'}
+              </span>
+            </div>
+          </section>
+        </div>
+
+        {/* Right Column: Autonomous Waypoint Missions & Action Sequence Studio */}
+        <div className="lg:col-span-7 space-y-6">
+          <section className="rounded-2xl bg-[#111620] border border-white/8 p-5 space-y-5">
           <div className="flex items-center justify-between">
             <h2 className="font-display text-base font-semibold text-slate-100 flex items-center gap-2">
               <Navigation className="w-4 h-4 text-sky-400" />
@@ -344,7 +490,164 @@ export function MissionsView({
               ))}
             </div>
           )}
-        </section>
+          </section>
+
+          {/* Action Sequence Choreographer */}
+          <section className="rounded-2xl bg-[#111620] border border-white/8 p-5 space-y-5">
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-base font-semibold text-slate-100 flex items-center gap-2">
+                <ListOrdered className="w-4 h-4 text-sky-400" />
+                动作编排与自动执行序列
+              </h2>
+              <span className="font-mono-tabular text-xs text-slate-400">已存 {robotSequences.length} 组序列</span>
+            </div>
+
+            <form onSubmit={handleSaveSequence} className="rounded-xl bg-[#0A0D12] border border-white/8 p-4 space-y-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <input
+                  type="text"
+                  value={seqName}
+                  onChange={(e) => setSeqName(e.target.value)}
+                  placeholder="输入动作序列名称 (如：迎宾展示)..."
+                  className="w-full h-11 px-3 rounded-xl bg-[#111620] border border-white/10 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-500"
+                />
+                <input
+                  type="text"
+                  value={seqDesc}
+                  onChange={(e) => setSeqDesc(e.target.value)}
+                  placeholder="简短说明 (选填)..."
+                  className="w-full h-11 px-3 rounded-xl bg-[#111620] border border-white/10 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-500"
+                />
+              </div>
+
+              {/* Add Step Row */}
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={draftPosture}
+                  onChange={(e) => setDraftPosture(e.target.value as RobotPosture)}
+                  aria-label="选择动作姿态"
+                  className="h-11 px-3 rounded-xl bg-[#111620] border border-white/10 text-xs text-slate-100 focus:outline-none focus:border-sky-500"
+                >
+                  {STEP_POSTURE_OPTIONS.map((opt) => (
+                    <option key={opt.posture} value={opt.posture}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="number"
+                    min={1}
+                    max={15}
+                    value={draftDuration}
+                    onChange={(e) => setDraftDuration(Number(e.target.value))}
+                    aria-label="动作持续秒数"
+                    className="w-16 h-11 px-2.5 rounded-xl bg-[#111620] border border-white/10 text-xs font-mono-tabular text-slate-100 text-center focus:outline-none focus:border-sky-500"
+                  />
+                  <span className="text-xs text-slate-400">秒</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleAddDraftStep}
+                  className="h-11 px-3.5 rounded-xl bg-white/8 hover:bg-white/15 border border-white/10 text-xs font-medium text-slate-200 flex items-center gap-1.5 transition-colors"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>加入动作节点</span>
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingSeq || !seqName.trim() || draftSteps.length === 0}
+                  className="h-11 px-4 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-45 text-slate-950 font-semibold text-xs ml-auto transition-colors"
+                >
+                  {savingSeq ? '保存中...' : '保存动作序列'}
+                </button>
+              </div>
+
+              {/* Draft Steps Timeline */}
+              {draftSteps.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {draftSteps.map((step, idx) => (
+                    <div
+                      key={`${step.posture}-${idx}`}
+                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#111620] border border-white/10 text-xs text-slate-200"
+                    >
+                      <span className="font-mono-tabular text-sky-400">{idx + 1}.</span>
+                      <span>{step.label}</span>
+                      <span className="font-mono-tabular text-slate-400">({step.durationSec}s)</span>
+                      <button
+                        type="button"
+                        onClick={() => setDraftSteps((prev) => prev.filter((_, i) => i !== idx))}
+                        className="text-slate-500 hover:text-rose-400 ml-0.5"
+                        aria-label={`移除第 ${idx + 1} 步`}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </form>
+
+            {robotSequences.length === 0 ? (
+              <div className="rounded-xl bg-[#0A0D12] border border-white/8 py-8 text-center text-xs text-slate-500">
+                当前机型暂无动作序列，可在上方编排并保存。
+              </div>
+            ) : (
+              <div className="divide-y divide-white/8 border border-white/8 rounded-xl bg-[#0A0D12]">
+                {robotSequences.map((seq) => {
+                  const totalSec = seq.steps.reduce((sum, s) => sum + s.durationSec, 0);
+                  return (
+                    <div key={seq.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-medium text-slate-100 truncate">{seq.name}</span>
+                          <span className="font-mono-tabular text-[11px] text-slate-400 shrink-0">
+                            {seq.steps.length} 步 · {totalSec}s
+                          </span>
+                        </div>
+                        {seq.description && <p className="text-xs text-slate-400 truncate">{seq.description}</p>}
+                        <div className="text-xs text-slate-500 font-mono-tabular truncate">
+                          {seq.steps.map((s) => `${s.label}(${s.durationSec}s)`).join(' → ')}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!isAuthenticated) {
+                              onRequireAuth();
+                              return;
+                            }
+                            onPlaySequence(seq);
+                          }}
+                          className="min-h-[44px] px-3.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                        >
+                          <Play className="w-3.5 h-3.5" />
+                          <span>在 3D 中执行</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!isAuthenticated) {
+                              onRequireAuth();
+                              return;
+                            }
+                            onDeleteSequence(seq.id);
+                          }}
+                          className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-white/5 hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 transition-colors"
+                          aria-label="删除动作序列"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
       </div>
     </div>
   );

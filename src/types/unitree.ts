@@ -128,3 +128,19 @@ export interface VelocityInput {
   vy: number; // -1..1 strafe
   vyaw: number; // -1..1 yaw turn
 }
+
+export interface ActionSequenceStep {
+  posture: RobotPosture;
+  label: string;
+  durationSec: number;
+}
+
+export interface ActionSequenceRecord {
+  id: string;
+  robotId: RobotModelId;
+  name: string;
+  description: string;
+  steps: ActionSequenceStep[];
+  createdBy: string;
+  createdAt: string;
+}

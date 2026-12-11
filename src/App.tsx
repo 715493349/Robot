@@ -10,7 +10,9 @@ import {
   OctagonAlert,
   Radar,
   RotateCw,
+  Square,
   User,
+  Volume2,
 } from 'lucide-react';
 import { AccountAndApiView } from './components/AccountAndApiView';
 import { AuthModal } from './components/AuthModal';
@@ -20,6 +22,7 @@ import { MissionsView } from './components/MissionsView';
 import { RobotViewport3D, type CameraPreset } from './components/RobotViewport3D';
 import { api } from './services/api';
 import type {
+  ActionSequenceRecord,
   AuditLogRecord,
   DiagnosticReport,
   MissionRecord,
@@ -53,6 +56,11 @@ export default function App() {
   const [robots, setRobots] = useState<RobotUnit[]>([]);
   const [activeModelId, setActiveModelId] = useState<RobotModelId>('g1-edu-01');
   const [missions, setMissions] = useState<MissionRecord[]>([]);
+  const [sequences, setSequences] = useState<ActionSequenceRecord[]>([]);
+  const [playingSeqState, setPlayingSeqState] = useState<{
+    seq: ActionSequenceRecord;
+    stepIndex: number;
+  } | null>(null);
   const [diagnostics, setDiagnostics] = useState<DiagnosticReport[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
 
@@ -71,12 +79,34 @@ export default function App() {
 
   const joystickRef = useRef<HTMLDivElement | null>(null);
   const joyDraggingRef = useRef(false);
+  const seqTimersRef = useRef<number[]>([]);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
     window.setTimeout(() => {
       setToastMsg((prev) => (prev === msg ? null : prev));
     }, 2800);
+  }, []);
+
+  const stopSequencePlayback = useCallback(
+    (silent = false) => {
+      seqTimersRef.current.forEach((id) => window.clearTimeout(id));
+      seqTimersRef.current = [];
+      setPlayingSeqState((prev) => {
+        if (prev && !silent) {
+          showToast(`已停止序列「${prev.seq.name}」`);
+        }
+        return null;
+      });
+    },
+    [showToast],
+  );
+
+  useEffect(() => {
+    return () => {
+      seqTimersRef.current.forEach((id) => window.clearTimeout(id));
+      seqTimersRef.current = [];
+    };
   }, []);
 
   const refreshProtectedData = useCallback(async (robotId: RobotModelId) => {
@@ -97,16 +127,18 @@ export default function App() {
     let active = true;
     async function bootstrap() {
       try {
-        const [authRes, robotsRes, missionsRes] = await Promise.all([
+        const [authRes, robotsRes, missionsRes, seqRes] = await Promise.all([
           api.getAuthStatus(),
           api.getRobots(),
           api.getMissions(),
+          api.getSequences(),
         ]);
         if (!active) return;
         setHasUsers(authRes.hasUsers);
         setUser(authRes.user);
         setRobots(robotsRes.robots);
         setMissions(missionsRes.missions);
+        setSequences(seqRes.sequences);
       } catch (err) {
         if (active) {
           showToast(err instanceof Error ? err.message : '无法连接后端服务');
@@ -192,20 +224,94 @@ export default function App() {
     showToast('已安全退出控制终端');
   };
 
-  const sendRobotCommand = async (cmd: Parameters<typeof api.sendCommand>[1], successLabel?: string) => {
-    if (!activeRobot) return;
+  const sendRobotCommand = useCallback(
+    async (cmd: Parameters<typeof api.sendCommand>[1], successLabel?: string, targetRobotId?: RobotModelId) => {
+      const targetId = targetRobotId ?? activeRobot?.id;
+      if (!targetId) return;
+      if (!user) {
+        setAuthModalOpen(true);
+        showToast('请先登录后下发实时控制指令');
+        return;
+      }
+      if (cmd.posture === 'estop') {
+        stopSequencePlayback(true);
+      }
+      try {
+        const res = await api.sendCommand(targetId, cmd);
+        replaceRobot(res.robot);
+        refreshProtectedData(targetId);
+        if (successLabel) showToast(successLabel);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '指令下发失败');
+      }
+    },
+    [activeRobot?.id, user, stopSequencePlayback, replaceRobot, refreshProtectedData, showToast],
+  );
+
+  const handlePlaySequence = async (seq: ActionSequenceRecord) => {
     if (!user) {
       setAuthModalOpen(true);
-      showToast('请先登录后下发实时控制指令');
+      showToast('请先登录后执行动作序列');
       return;
     }
+    if (seq.steps.length === 0) return;
+
     try {
-      const res = await api.sendCommand(activeRobot.id, cmd);
-      replaceRobot(res.robot);
-      refreshProtectedData(activeRobot.id);
-      if (successLabel) showToast(successLabel);
+      await api.executeSequence(seq.id);
+      stopSequencePlayback(true);
+      setActiveModelId(seq.robotId);
+      setSelectedPartKey(null);
+      setActiveTab('twin');
+
+      let delayMs = 0;
+      const timers: number[] = [];
+
+      seq.steps.forEach((step, idx) => {
+        const t = window.setTimeout(() => {
+          setPlayingSeqState({ seq, stepIndex: idx });
+          void sendRobotCommand(
+            { posture: step.posture },
+            `动作序列 (${idx + 1}/${seq.steps.length}): ${step.label}`,
+            seq.robotId,
+          );
+        }, delayMs);
+        timers.push(t);
+        delayMs += Math.max(1, step.durationSec) * 1000;
+      });
+
+      const endTimer = window.setTimeout(() => {
+        setPlayingSeqState(null);
+        seqTimersRef.current = [];
+        showToast(`动作序列「${seq.name}」执行完毕`);
+      }, delayMs);
+      timers.push(endTimer);
+
+      seqTimersRef.current = timers;
+      refreshProtectedData(seq.robotId);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '指令下发失败');
+      showToast(err instanceof Error ? err.message : '动作序列启动失败');
+    }
+  };
+
+  const handleVoiceBroadcast = () => {
+    if (!activeRobot) return;
+    const postureLabel =
+      POSTURE_OPTIONS.find((p) => p.id === activeRobot.posture)?.label ??
+      (activeRobot.posture === 'estop' ? '急停锁止' : activeRobot.posture);
+    const modelLabel = activeRobot.id === 'g1-edu-01' ? 'G1 人形智能体' : 'Go2 四足机器狗';
+    const text = `宇树${modelLabel}状态正常，当前电量百分之${Math.round(activeRobot.batterySoc)}，处于${postureLabel}模式。`;
+
+    showToast(text);
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.lang = 'zh-CN';
+        utterance.rate = 1.05;
+        window.speechSynthesis.speak(utterance);
+      } catch {
+        // Fallback already shown via toast
+      }
     }
   };
 
@@ -356,6 +462,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => {
+                      stopSequencePlayback(true);
                       setActiveModelId('g1-edu-01');
                       setSelectedPartKey(null);
                     }}
@@ -370,6 +477,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => {
+                      stopSequencePlayback(true);
                       setActiveModelId('go2-pro-01');
                       setSelectedPartKey(null);
                     }}
@@ -436,10 +544,31 @@ export default function App() {
 
             {/* Collapsible Bottom Control Dock (Zero Center Occlusion) */}
             <div
-              className={`fixed md:absolute left-1/2 -translate-x-1/2 z-20 w-[95vw] max-w-[940px] transition-transform duration-200 ${
+              className={`fixed md:absolute left-1/2 -translate-x-1/2 z-20 w-[95vw] max-w-[960px] transition-transform duration-200 ${
                 dockCollapsed ? 'bottom-18 md:bottom-4 translate-y-[calc(100%-36px)]' : 'bottom-18 md:bottom-4 translate-y-0'
               }`}
             >
+              {playingSeqState && (
+                <div className="mb-2 mx-auto max-w-md rounded-xl bg-[#111620] border border-sky-500/40 px-3.5 py-2 flex items-center justify-between gap-3 shadow-lg">
+                  <div className="min-w-0 text-xs text-slate-200 truncate">
+                    <span className="text-sky-400 font-semibold">执行序列:</span>{' '}
+                    <span>{playingSeqState.seq.name}</span>
+                    <span className="font-mono-tabular text-slate-400 ml-1.5">
+                      ({playingSeqState.stepIndex + 1}/{playingSeqState.seq.steps.length} ·{' '}
+                      {playingSeqState.seq.steps[playingSeqState.stepIndex]?.label})
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => stopSequencePlayback()}
+                    className="min-h-[32px] px-2.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 text-xs font-medium flex items-center gap-1 shrink-0"
+                  >
+                    <Square className="w-3 h-3" />
+                    <span>停止</span>
+                  </button>
+                </div>
+              )}
+
               <div className="flex justify-center">
                 <button
                   type="button"
@@ -604,6 +733,15 @@ export default function App() {
                       <Gamepad2 className="w-3.5 h-3.5" />
                       <span>摇杆</span>
                     </button>
+
+                    <button
+                      type="button"
+                      onClick={handleVoiceBroadcast}
+                      className="min-h-[40px] px-3 rounded-xl border bg-[#0A0D12] border-white/10 text-slate-300 hover:text-white hover:border-sky-500/40 text-xs font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                    >
+                      <Volume2 className="w-3.5 h-3.5 text-sky-400" />
+                      <span>语音</span>
+                    </button>
                   </div>
                 </div>
               </div>
@@ -623,10 +761,23 @@ export default function App() {
           <MissionsView
             robot={activeRobot}
             missions={missions}
+            sequences={sequences}
             isAuthenticated={Boolean(user)}
             onRequireAuth={() => setAuthModalOpen(true)}
             onSelectGait={(gaitMode, posture) =>
               sendRobotCommand({ gaitMode, posture }, `步态已切换: ${gaitMode}`)
+            }
+            onTogglePerception={(patch) =>
+              sendRobotCommand(
+                patch,
+                patch.lidarActive !== undefined
+                  ? patch.lidarActive
+                    ? '激光雷达已激活'
+                    : '激光雷达已休眠'
+                  : patch.obstacleAvoidance
+                    ? '自主避障已开启'
+                    : '自主避障已关闭',
+              )
             }
             onCreateMission={async (payload) => {
               const res = await api.createMission(payload);
@@ -644,6 +795,19 @@ export default function App() {
               setMissions((prev) => prev.filter((m) => m.id !== missionId));
               refreshProtectedData(activeRobot.id);
               showToast('任务已删除');
+            }}
+            onPlaySequence={handlePlaySequence}
+            onCreateSequence={async (payload) => {
+              const res = await api.createSequence(payload);
+              setSequences((prev) => [res.sequence, ...prev]);
+              refreshProtectedData(activeRobot.id);
+              showToast(`动作序列「${res.sequence.name}」已保存`);
+            }}
+            onDeleteSequence={async (seqId) => {
+              await api.deleteSequence(seqId);
+              setSequences((prev) => prev.filter((s) => s.id !== seqId));
+              refreshProtectedData(activeRobot.id);
+              showToast('动作序列已删除');
             }}
           />
         ) : activeTab === 'diagnostics' ? (
