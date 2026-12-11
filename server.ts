@@ -952,7 +952,7 @@ async function startServer(): Promise<void> {
 
   // Public hardware read endpoints (digital twin inspection)
   app.get('/api/robots', (_req: Request, res: Response) => {
-    const ids = db.prepare('SELECT id FROM robots ORDER BY id DESC').all() as Array<{ id: string }>;
+    const ids = db.prepare('SELECT id FROM robots ORDER BY id ASC').all() as Array<{ id: string }>;
     const list = ids.map((item) => getFullRobot(item.id)).filter(Boolean);
     res.json({ robots: list });
   });

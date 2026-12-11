@@ -51,7 +51,7 @@ const CAMERA_OPTIONS: Array<{ id: CameraPreset; label: string }> = [
 export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('twin');
   const [robots, setRobots] = useState<RobotUnit[]>([]);
-  const [activeModelId, setActiveModelId] = useState<RobotModelId>('go2-pro-01');
+  const [activeModelId, setActiveModelId] = useState<RobotModelId>('g1-edu-01');
   const [missions, setMissions] = useState<MissionRecord[]>([]);
   const [diagnostics, setDiagnostics] = useState<DiagnosticReport[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
@@ -356,20 +356,6 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => {
-                      setActiveModelId('go2-pro-01');
-                      setSelectedPartKey(null);
-                    }}
-                    className={`min-h-[38px] px-3.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
-                      activeRobot.id === 'go2-pro-01'
-                        ? 'bg-sky-500 text-slate-950'
-                        : 'text-slate-300 hover:text-white'
-                    }`}
-                  >
-                    Go2 Pro
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
                       setActiveModelId('g1-edu-01');
                       setSelectedPartKey(null);
                     }}
@@ -379,7 +365,21 @@ export default function App() {
                         : 'text-slate-300 hover:text-white'
                     }`}
                   >
-                    G1 Edu
+                    G1 人形 (最新代)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveModelId('go2-pro-01');
+                      setSelectedPartKey(null);
+                    }}
+                    className={`min-h-[38px] px-3.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                      activeRobot.id === 'go2-pro-01'
+                        ? 'bg-sky-500 text-slate-950'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Go2 Pro 四足
                   </button>
                 </div>
 

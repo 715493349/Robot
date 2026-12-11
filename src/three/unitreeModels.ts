@@ -32,8 +32,10 @@ export interface RobotRig {
     forearmR: THREE.Group;
     thighL: THREE.Group;
     kneeL: THREE.Group;
+    ankleL: THREE.Group;
     thighR: THREE.Group;
     kneeR: THREE.Group;
+    ankleR: THREE.Group;
   };
   dispose: () => void;
 }
@@ -448,12 +450,29 @@ export function buildGo2Rig(): RobotRig {
 
 export function buildG1Rig(): RobotRig {
   const mats = createMaterialLibrary();
+  const pearlArmor = new THREE.MeshPhysicalMaterial({
+    color: 0xc5cedb,
+    roughness: 0.24,
+    metalness: 0.65,
+    clearcoat: 0.55,
+    clearcoatRoughness: 0.16,
+  });
+  const smokedGlass = new THREE.MeshPhysicalMaterial({
+    color: 0x05080f,
+    roughness: 0.05,
+    metalness: 0.1,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.04,
+    transparent: true,
+    opacity: 0.9,
+  });
+
   const root = new THREE.Group();
   const clickables: THREE.Object3D[] = [];
   const partMeshes = new Map<string, THREE.Mesh[]>();
   const explodeTargets: RobotRig['explodeTargets'] = [];
   const geometries: THREE.BufferGeometry[] = [];
-  const materials: THREE.Material[] = Object.values(mats);
+  const materials: THREE.Material[] = [...Object.values(mats), pearlArmor, smokedGlass];
 
   const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
     geometries.push(g);
@@ -465,84 +484,189 @@ export function buildG1Rig(): RobotRig {
     return cloned;
   };
 
+  // Root pelvis pivot at 0.68m above ground so feet touch y = 0.00m
   const bodyGroup = new THREE.Group();
   bodyGroup.position.set(0, 0.68, 0);
   root.add(bodyGroup);
 
-  // Waist core
+  // 1. Pelvis & 3-DoF Waist Actuator (g1_waist)
   const waist = new THREE.Group();
   bodyGroup.add(waist);
 
-  const pelvisGeo = trackGeo(new THREE.BoxGeometry(0.24, 0.1, 0.16));
-  const pelvisMesh = new THREE.Mesh(pelvisGeo, trackMat(mats.darkAnodized));
-  registerPartMesh(pelvisMesh, 'g1_waist', partMeshes, clickables);
-  waist.add(pelvisMesh);
+  const pelvisCoreGeo = trackGeo(new THREE.BoxGeometry(0.21, 0.082, 0.135));
+  const pelvisCore = new THREE.Mesh(pelvisCoreGeo, trackMat(mats.darkAnodized));
+  registerPartMesh(pelvisCore, 'g1_waist', partMeshes, clickables);
+  waist.add(pelvisCore);
 
-  const waistDrumGeo = trackGeo(new THREE.CylinderGeometry(0.068, 0.072, 0.09, 24));
-  const waistDrum = new THREE.Mesh(waistDrumGeo, trackMat(mats.titaniumShell));
-  waistDrum.position.set(0, 0.08, 0);
+  const pelvisShellShape = createRoundedBoxShape(0.23, 0.072, 0.025);
+  const pelvisShellGeo = trackGeo(
+    new THREE.ExtrudeGeometry(pelvisShellShape, {
+      depth: 0.145,
+      bevelEnabled: true,
+      bevelThickness: 0.008,
+      bevelSize: 0.008,
+      bevelSegments: 2,
+    }),
+  );
+  pelvisShellGeo.center();
+  const pelvisShell = new THREE.Mesh(pelvisShellGeo, trackMat(pearlArmor));
+  pelvisShell.position.set(0, 0.005, 0);
+  registerPartMesh(pelvisShell, 'g1_waist', partMeshes, clickables);
+  waist.add(pelvisShell);
+
+  // Exposed hollow-shaft waist actuator column
+  const waistDrum = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.062, 0.068, 0.078, 28)),
+    trackMat(mats.darkAnodized),
+  );
+  waistDrum.position.set(0, 0.078, 0);
   registerPartMesh(waistDrum, 'g1_waist', partMeshes, clickables);
   waist.add(waistDrum);
 
-  // Torso
+  const waistEncoderRing = new THREE.Mesh(
+    trackGeo(new THREE.TorusGeometry(0.064, 0.006, 10, 32)),
+    trackMat(mats.copperAccent),
+  );
+  waistEncoderRing.rotation.x = Math.PI / 2;
+  waistEncoderRing.position.set(0, 0.085, 0);
+  registerPartMesh(waistEncoderRing, 'g1_waist', partMeshes, clickables);
+  waist.add(waistEncoderRing);
+
+  // 2. Sculpted Thoracic Torso & Internal Compute Core (g1_torso_compute)
   const torso = new THREE.Group();
-  torso.position.set(0, 0.24, 0);
+  torso.position.set(0, 0.25, 0);
   waist.add(torso);
   explodeTargets.push({
     obj: torso,
     basePos: torso.position.clone(),
-    delta: new THREE.Vector3(0, 0.11, 0),
+    delta: new THREE.Vector3(0, 0.09, 0),
   });
 
-  const chestShape = createRoundedBoxShape(0.28, 0.26, 0.045);
-  const chestGeo = trackGeo(
-    new THREE.ExtrudeGeometry(chestShape, {
-      depth: 0.16,
-      bevelEnabled: true,
-      bevelThickness: 0.018,
-      bevelSize: 0.015,
-      bevelSegments: 3,
-    }),
+  // Inner carbon spine chassis
+  const spineGeo = trackGeo(new THREE.BoxGeometry(0.21, 0.26, 0.125));
+  const spineMesh = new THREE.Mesh(spineGeo, trackMat(mats.carbonBody));
+  registerPartMesh(spineMesh, 'g1_torso_compute', partMeshes, clickables);
+  torso.add(spineMesh);
+
+  // Internal Orin Compute PCB (visible during exploded view)
+  const internalCompute = new THREE.Group();
+  internalCompute.position.set(0, 0.01, 0.02);
+  torso.add(internalCompute);
+  const pcbMesh = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.14, 0.16, 0.022)),
+    trackMat(mats.computePcb),
   );
-  chestGeo.center();
-  const chestMesh = new THREE.Mesh(chestGeo, trackMat(mats.titaniumShell));
-  registerPartMesh(chestMesh, 'g1_torso_compute', partMeshes, clickables);
-  torso.add(chestMesh);
+  registerPartMesh(pcbMesh, 'g1_torso_compute', partMeshes, clickables);
+  internalCompute.add(pcbMesh);
 
-  const sternumGeo = trackGeo(new THREE.BoxGeometry(0.11, 0.15, 0.02));
-  const sternumMesh = new THREE.Mesh(sternumGeo, trackMat(mats.darkAnodized));
-  sternumMesh.position.set(0, 0.01, 0.092);
-  registerPartMesh(sternumMesh, 'g1_torso_compute', partMeshes, clickables);
-  torso.add(sternumMesh);
+  // Split Pearl-Titanium Chest Armor Plates (Left & Right halves separate forward/outward on explode)
+  const buildChestPlate = (side: 1 | -1) => {
+    const plateGroup = new THREE.Group();
+    plateGroup.position.set(side * 0.068, 0.018, 0.056);
+    torso.add(plateGroup);
+    explodeTargets.push({
+      obj: plateGroup,
+      basePos: plateGroup.position.clone(),
+      delta: new THREE.Vector3(side * 0.075, 0.01, 0.11),
+    });
 
-  // Back Battery Pack
+    const plateShape = createRoundedBoxShape(0.122, 0.225, 0.024);
+    const plateGeo = trackGeo(
+      new THREE.ExtrudeGeometry(plateShape, {
+        depth: 0.042,
+        bevelEnabled: true,
+        bevelThickness: 0.012,
+        bevelSize: 0.01,
+        bevelSegments: 3,
+      }),
+    );
+    plateGeo.center();
+    const plateMesh = new THREE.Mesh(plateGeo, trackMat(pearlArmor));
+    plateMesh.rotation.y = side * -0.14;
+    registerPartMesh(plateMesh, 'g1_torso_compute', partMeshes, clickables);
+    plateGroup.add(plateMesh);
+  };
+  buildChestPlate(1);
+  buildChestPlate(-1);
+
+  // Center Sternum Crest + Status Light Bar
+  const sternumGroup = new THREE.Group();
+  sternumGroup.position.set(0, 0.01, 0.078);
+  torso.add(sternumGroup);
+  explodeTargets.push({
+    obj: sternumGroup,
+    basePos: sternumGroup.position.clone(),
+    delta: new THREE.Vector3(0, 0.02, 0.15),
+  });
+
+  const sternumCrest = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.046, 0.18, 0.025)),
+    trackMat(mats.darkAnodized),
+  );
+  registerPartMesh(sternumCrest, 'g1_torso_compute', partMeshes, clickables);
+  sternumGroup.add(sternumCrest);
+
+  const sternumLed = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.008, 0.11, 0.008)),
+    trackMat(mats.cobaltAccent),
+  );
+  sternumLed.position.set(0, 0.01, 0.014);
+  registerPartMesh(sternumLed, 'g1_torso_compute', partMeshes, clickables);
+  sternumGroup.add(sternumLed);
+
+  // Clavicle collar shoulders bridge
+  const collarBridge = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.32, 0.042, 0.13)),
+    trackMat(mats.darkAnodized),
+  );
+  collarBridge.position.set(0, 0.135, 0);
+  registerPartMesh(collarBridge, 'g1_torso_compute', partMeshes, clickables);
+  torso.add(collarBridge);
+
+  // 3. Contoured Rear 13S Quick-Swap Battery Pack (g1_battery)
   const batGroup = new THREE.Group();
-  batGroup.position.set(0, 0.0, -0.115);
+  batGroup.position.set(0, 0.005, -0.105);
   torso.add(batGroup);
   explodeTargets.push({
     obj: batGroup,
     basePos: batGroup.position.clone(),
-    delta: new THREE.Vector3(0, 0, -0.15),
+    delta: new THREE.Vector3(0, 0, -0.17),
   });
 
-  const batMesh = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(0.18, 0.22, 0.075)),
-    trackMat(mats.carbonBody),
+  const batShape = createRoundedBoxShape(0.17, 0.22, 0.028);
+  const batGeo = trackGeo(
+    new THREE.ExtrudeGeometry(batShape, {
+      depth: 0.068,
+      bevelEnabled: true,
+      bevelThickness: 0.01,
+      bevelSize: 0.008,
+      bevelSegments: 2,
+    }),
   );
+  batGeo.center();
+  const batMesh = new THREE.Mesh(batGeo, trackMat(mats.carbonBody));
   registerPartMesh(batMesh, 'g1_battery', partMeshes, clickables);
   batGroup.add(batMesh);
 
-  const batAccent = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(0.12, 0.014, 0.01)),
+  const batPlate = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.135, 0.15, 0.014)),
+    trackMat(pearlArmor),
+  );
+  batPlate.position.set(0, -0.01, -0.04);
+  registerPartMesh(batPlate, 'g1_battery', partMeshes, clickables);
+  batGroup.add(batPlate);
+
+  const batStrip = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.085, 0.01, 0.01)),
     trackMat(mats.cobaltAccent),
   );
-  batAccent.position.set(0, 0.04, -0.04);
-  registerPartMesh(batAccent, 'g1_battery', partMeshes, clickables);
-  batGroup.add(batAccent);
+  batStrip.position.set(0, 0.082, -0.04);
+  registerPartMesh(batStrip, 'g1_battery', partMeshes, clickables);
+  batGroup.add(batStrip);
 
-  // Head + Livox MID-360
+  // 4. Sculpted Head + Smoked Visor + Dual Stereo Eyes + Livox MID-360 (g1_head_sensor)
   const head = new THREE.Group();
-  head.position.set(0, 0.22, 0.01);
+  head.position.set(0, 0.245, 0.008);
   torso.add(head);
   explodeTargets.push({
     obj: head,
@@ -550,83 +674,199 @@ export function buildG1Rig(): RobotRig {
     delta: new THREE.Vector3(0, 0.14, 0),
   });
 
-  const helmetGeo = trackGeo(new THREE.SphereGeometry(0.078, 24, 20));
-  helmetGeo.scale(0.92, 1.08, 1.05);
+  // Neck 2-DoF column
+  const neckCol = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.032, 0.04, 0.07, 20)),
+    trackMat(mats.titaniumShell),
+  );
+  neckCol.position.set(0, -0.068, 0);
+  registerPartMesh(neckCol, 'g1_head_sensor', partMeshes, clickables);
+  head.add(neckCol);
+
+  // Helmet rear shell
+  const helmetGeo = trackGeo(new THREE.SphereGeometry(0.084, 28, 22));
+  helmetGeo.scale(0.88, 1.04, 1.06);
   const helmetMesh = new THREE.Mesh(helmetGeo, trackMat(mats.darkAnodized));
   registerPartMesh(helmetMesh, 'g1_head_sensor', partMeshes, clickables);
   head.add(helmetMesh);
 
-  const visorGeo = trackGeo(new THREE.BoxGeometry(0.11, 0.026, 0.025));
-  const visorMesh = new THREE.Mesh(visorGeo, mats.headlightMat);
-  visorMesh.position.set(0, 0.006, 0.068);
-  registerPartMesh(visorMesh, 'g1_head_sensor', partMeshes, clickables);
-  head.add(visorMesh);
+  // Smoked Glass Full-Face Curved Visor
+  const visorShieldGeo = trackGeo(new THREE.SphereGeometry(0.081, 28, 22, -Math.PI * 0.42, Math.PI * 0.84, Math.PI * 0.18, Math.PI * 0.62));
+  visorShieldGeo.rotateY(Math.PI / 2);
+  visorShieldGeo.scale(0.89, 1.03, 1.07);
+  const visorShield = new THREE.Mesh(visorShieldGeo, trackMat(smokedGlass));
+  visorShield.position.set(0, 0.0, 0.008);
+  registerPartMesh(visorShield, 'g1_head_sensor', partMeshes, clickables);
+  head.add(visorShield);
 
-  const lidarPuckGeo = trackGeo(new THREE.CylinderGeometry(0.036, 0.042, 0.034, 24));
-  const lidarPuck = new THREE.Mesh(lidarPuckGeo, trackMat(mats.lidarDome));
-  lidarPuck.position.set(0, 0.088, 0);
+  // Dual Glowing Stereo Optical Eyes behind smoked glass
+  const eyeGeo = trackGeo(new THREE.CylinderGeometry(0.011, 0.011, 0.01, 16));
+  eyeGeo.rotateX(Math.PI / 2);
+  const eyeL = new THREE.Mesh(eyeGeo, mats.headlightMat);
+  eyeL.position.set(0.025, 0.008, 0.078);
+  registerPartMesh(eyeL, 'g1_head_sensor', partMeshes, clickables);
+  head.add(eyeL);
+
+  const eyeR = new THREE.Mesh(eyeGeo, mats.headlightMat);
+  eyeR.position.set(-0.025, 0.008, 0.078);
+  registerPartMesh(eyeR, 'g1_head_sensor', partMeshes, clickables);
+  head.add(eyeR);
+
+  // Chin RealSense D435i Depth Camera Window
+  const depthBar = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.056, 0.016, 0.018)),
+    trackMat(mats.titaniumShell),
+  );
+  depthBar.position.set(0, -0.044, 0.07);
+  registerPartMesh(depthBar, 'g1_head_sensor', partMeshes, clickables);
+  head.add(depthBar);
+
+  // Top Livox MID-360 3D LiDAR Turret
+  const lidarBase = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.038, 0.043, 0.016, 26)),
+    trackMat(mats.titaniumShell),
+  );
+  lidarBase.position.set(0, 0.088, -0.004);
+  registerPartMesh(lidarBase, 'g1_head_sensor', partMeshes, clickables);
+  head.add(lidarBase);
+
+  const lidarPuck = new THREE.Mesh(
+    trackGeo(new THREE.CylinderGeometry(0.036, 0.038, 0.032, 26)),
+    trackMat(mats.lidarDome),
+  );
+  lidarPuck.position.set(0, 0.11, -0.004);
   registerPartMesh(lidarPuck, 'g1_head_sensor', partMeshes, clickables);
   head.add(lidarPuck);
 
-  const beamGeo = trackGeo(new THREE.CylinderGeometry(0.65, 0.12, 0.26, 32, 1, true));
+  const lidarSpinner = new THREE.Group();
+  lidarSpinner.position.set(0, 0.11, -0.004);
+  head.add(lidarSpinner);
+  const mirrorCore = new THREE.Mesh(
+    trackGeo(new THREE.BoxGeometry(0.034, 0.014, 0.014)),
+    trackMat(mats.copperAccent),
+  );
+  registerPartMesh(mirrorCore, 'g1_head_sensor', partMeshes, clickables);
+  lidarSpinner.add(mirrorCore);
+
+  const beamGeo = trackGeo(new THREE.CylinderGeometry(0.75, 0.1, 0.28, 36, 1, true));
   const lidarBeam = new THREE.Mesh(beamGeo, mats.lidarBeamMat);
-  lidarBeam.position.set(0, 0.09, 0);
+  lidarBeam.position.set(0, 0.11, -0.004);
   head.add(lidarBeam);
 
-  // Arms
+  // 5. 5-DoF Arms + Iconic Shoulder Pods + Dex3-1 Three-Fingered Hands
   const buildArm = (side: 1 | -1, partKey: string) => {
     const arm = new THREE.Group();
-    arm.position.set(side * 0.195, 0.09, 0);
+    arm.position.set(side * 0.205, 0.105, 0);
     torso.add(arm);
     explodeTargets.push({
       obj: arm,
       basePos: arm.position.clone(),
-      delta: new THREE.Vector3(side * 0.14, 0, 0),
+      delta: new THREE.Vector3(side * 0.16, 0.02, 0),
     });
 
+    // Iconic G1 cylindrical/domed shoulder actuator pod
     const shoulderDrum = new THREE.Mesh(
-      trackGeo(new THREE.CylinderGeometry(0.044, 0.044, 0.06, 20)),
-      trackMat(mats.titaniumShell),
+      trackGeo(new THREE.CylinderGeometry(0.05, 0.05, 0.068, 24)),
+      trackMat(mats.darkAnodized),
     );
     shoulderDrum.rotation.z = Math.PI / 2;
     registerPartMesh(shoulderDrum, partKey, partMeshes, clickables);
     arm.add(shoulderDrum);
 
-    const upperArm = new THREE.Mesh(
-      trackGeo(new THREE.CylinderGeometry(0.034, 0.028, 0.22, 18)),
+    const shoulderCap = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(0.044, 0.048, 0.02, 24)),
+      trackMat(pearlArmor),
+    );
+    shoulderCap.rotation.z = Math.PI / 2;
+    shoulderCap.position.set(side * 0.036, 0, 0);
+    registerPartMesh(shoulderCap, partKey, partMeshes, clickables);
+    arm.add(shoulderCap);
+
+    // Sculpted Upper Arm
+    const upperFrame = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(0.032, 0.027, 0.22, 18)),
       trackMat(mats.carbonBody),
     );
-    upperArm.position.set(side * 0.01, -0.12, 0);
-    registerPartMesh(upperArm, partKey, partMeshes, clickables);
-    arm.add(upperArm);
+    upperFrame.position.set(side * 0.014, -0.12, 0);
+    registerPartMesh(upperFrame, partKey, partMeshes, clickables);
+    arm.add(upperFrame);
 
+    const upperArmor = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(0.022, 0.17, 0.046)),
+      trackMat(pearlArmor),
+    );
+    upperArmor.position.set(side * 0.032, -0.12, 0);
+    registerPartMesh(upperArmor, partKey, partMeshes, clickables);
+    arm.add(upperArmor);
+
+    // Forearm & Elbow Joint
     const forearm = new THREE.Group();
-    forearm.position.set(side * 0.01, -0.23, 0);
+    forearm.position.set(side * 0.014, -0.235, 0);
     arm.add(forearm);
 
-    const elbow = new THREE.Mesh(
-      trackGeo(new THREE.CylinderGeometry(0.028, 0.028, 0.046, 18)),
+    const elbowDrum = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(0.03, 0.03, 0.052, 20)),
       trackMat(mats.titaniumShell),
     );
-    elbow.rotation.z = Math.PI / 2;
-    registerPartMesh(elbow, partKey, partMeshes, clickables);
-    forearm.add(elbow);
+    elbowDrum.rotation.z = Math.PI / 2;
+    registerPartMesh(elbowDrum, partKey, partMeshes, clickables);
+    forearm.add(elbowDrum);
 
     const lowerArm = new THREE.Mesh(
-      trackGeo(new THREE.CylinderGeometry(0.026, 0.021, 0.21, 16)),
+      trackGeo(new THREE.CylinderGeometry(0.028, 0.021, 0.205, 18)),
       trackMat(mats.darkAnodized),
     );
-    lowerArm.position.set(0, -0.11, 0);
+    lowerArm.position.set(0, -0.105, 0);
     registerPartMesh(lowerArm, partKey, partMeshes, clickables);
     forearm.add(lowerArm);
 
-    const hand = new THREE.Mesh(
-      trackGeo(new THREE.BoxGeometry(0.04, 0.068, 0.03)),
+    const forearmArmor = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(0.02, 0.145, 0.038)),
+      trackMat(pearlArmor),
+    );
+    forearmArmor.position.set(side * 0.016, -0.102, 0);
+    registerPartMesh(forearmArmor, partKey, partMeshes, clickables);
+    forearm.add(forearmArmor);
+
+    // Dex3-1 Three-Fingered Force-Controlled Dexterous Hand
+    const handGroup = new THREE.Group();
+    handGroup.position.set(0, -0.222, 0);
+    forearm.add(handGroup);
+
+    const wristCollar = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(0.02, 0.022, 0.018, 16)),
       trackMat(mats.titaniumShell),
     );
-    hand.position.set(0, -0.24, 0);
-    registerPartMesh(hand, partKey, partMeshes, clickables);
-    forearm.add(hand);
+    registerPartMesh(wristCollar, partKey, partMeshes, clickables);
+    handGroup.add(wristCollar);
+
+    const palm = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(0.028, 0.052, 0.044)),
+      trackMat(mats.darkAnodized),
+    );
+    palm.position.set(0, -0.032, 0);
+    registerPartMesh(palm, partKey, partMeshes, clickables);
+    handGroup.add(palm);
+
+    // Opposable thumb + 2 dexterous fingers
+    const fingerGeo = trackGeo(new THREE.CylinderGeometry(0.006, 0.005, 0.038, 10));
+    const thumb = new THREE.Mesh(fingerGeo, trackMat(mats.titaniumShell));
+    thumb.position.set(-side * 0.012, -0.045, 0.026);
+    thumb.rotation.x = 0.45;
+    registerPartMesh(thumb, partKey, partMeshes, clickables);
+    handGroup.add(thumb);
+
+    const finger1 = new THREE.Mesh(fingerGeo, trackMat(mats.titaniumShell));
+    finger1.position.set(0, -0.072, 0.013);
+    finger1.rotation.z = -side * 0.15;
+    registerPartMesh(finger1, partKey, partMeshes, clickables);
+    handGroup.add(finger1);
+
+    const finger2 = new THREE.Mesh(fingerGeo, trackMat(mats.titaniumShell));
+    finger2.position.set(0, -0.072, -0.013);
+    finger2.rotation.z = -side * 0.15;
+    registerPartMesh(finger2, partKey, partMeshes, clickables);
+    handGroup.add(finger2);
 
     return { arm, forearm };
   };
@@ -634,61 +874,122 @@ export function buildG1Rig(): RobotRig {
   const leftArm = buildArm(1, 'g1_arm_left');
   const rightArm = buildArm(-1, 'g1_arm_right');
 
-  // Legs
+  // 6. High-Torque 6-DoF Legs with 120 N·m Knee Drums & Parallel 2-DoF Ankles
   const buildLeg = (side: 1 | -1, partKey: string) => {
     const thigh = new THREE.Group();
-    thigh.position.set(side * 0.1, -0.055, 0);
+    thigh.position.set(side * 0.102, -0.055, 0);
     waist.add(thigh);
     explodeTargets.push({
       obj: thigh,
       basePos: thigh.position.clone(),
-      delta: new THREE.Vector3(side * 0.1, -0.06, 0),
+      delta: new THREE.Vector3(side * 0.11, -0.07, 0),
     });
 
-    const hipActuator = new THREE.Mesh(
-      trackGeo(new THREE.SphereGeometry(0.05, 20, 16)),
-      trackMat(mats.titaniumShell),
+    // Hip actuator housing
+    const hipPod = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(0.048, 0.048, 0.068, 22)),
+      trackMat(mats.darkAnodized),
     );
-    registerPartMesh(hipActuator, partKey, partMeshes, clickables);
-    thigh.add(hipActuator);
+    hipPod.rotation.x = Math.PI / 2;
+    registerPartMesh(hipPod, partKey, partMeshes, clickables);
+    thigh.add(hipPod);
 
-    const thighLink = new THREE.Mesh(
-      trackGeo(new THREE.CylinderGeometry(0.048, 0.04, 0.29, 20)),
+    // Sculpted Thigh Structural Beam + Pearl-Titanium Outer Fairing
+    const thighBeam = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(0.046, 0.036, 0.295, 20)),
       trackMat(mats.carbonBody),
     );
-    thighLink.position.set(0, -0.155, 0);
-    registerPartMesh(thighLink, partKey, partMeshes, clickables);
-    thigh.add(thighLink);
+    thighBeam.position.set(0, -0.155, 0);
+    registerPartMesh(thighBeam, partKey, partMeshes, clickables);
+    thigh.add(thighBeam);
 
+    const thighArmor = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(0.03, 0.23, 0.088)),
+      trackMat(pearlArmor),
+    );
+    thighArmor.position.set(side * 0.032, -0.15, 0.008);
+    registerPartMesh(thighArmor, partKey, partMeshes, clickables);
+    thigh.add(thighArmor);
+
+    // 120 N·m Knee Joint Drum
     const knee = new THREE.Group();
     knee.position.set(0, -0.31, 0);
     thigh.add(knee);
 
     const kneeDrum = new THREE.Mesh(
-      trackGeo(new THREE.CylinderGeometry(0.044, 0.044, 0.068, 22)),
-      trackMat(mats.copperAccent),
+      trackGeo(new THREE.CylinderGeometry(0.045, 0.045, 0.076, 26)),
+      trackMat(mats.darkAnodized),
     );
     kneeDrum.rotation.z = Math.PI / 2;
     registerPartMesh(kneeDrum, partKey, partMeshes, clickables);
     knee.add(kneeDrum);
 
-    const shinLink = new THREE.Mesh(
-      trackGeo(new THREE.CylinderGeometry(0.038, 0.028, 0.28, 18)),
+    const kneeTorqueRing = new THREE.Mesh(
+      trackGeo(new THREE.TorusGeometry(0.04, 0.0055, 10, 28)),
+      trackMat(mats.copperAccent),
+    );
+    kneeTorqueRing.rotation.y = Math.PI / 2;
+    kneeTorqueRing.position.set(side * 0.039, 0, 0);
+    registerPartMesh(kneeTorqueRing, partKey, partMeshes, clickables);
+    knee.add(kneeTorqueRing);
+
+    // Tapered Shin Armor + Twin Rear Parallel Ankle Linkage Pushrods
+    const shinMain = new THREE.Mesh(
+      trackGeo(new THREE.CylinderGeometry(0.036, 0.024, 0.27, 20)),
+      trackMat(mats.darkAnodized),
+    );
+    shinMain.position.set(0, -0.145, 0);
+    registerPartMesh(shinMain, partKey, partMeshes, clickables);
+    knee.add(shinMain);
+
+    const shinFrontArmor = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(0.056, 0.21, 0.024)),
+      trackMat(pearlArmor),
+    );
+    shinFrontArmor.position.set(0, -0.135, 0.028);
+    registerPartMesh(shinFrontArmor, partKey, partMeshes, clickables);
+    knee.add(shinFrontArmor);
+
+    const pushrodGeo = trackGeo(new THREE.CylinderGeometry(0.006, 0.006, 0.23, 10));
+    const rodL = new THREE.Mesh(pushrodGeo, trackMat(mats.titaniumShell));
+    rodL.position.set(0.018, -0.155, -0.028);
+    registerPartMesh(rodL, partKey, partMeshes, clickables);
+    knee.add(rodL);
+
+    const rodR = new THREE.Mesh(pushrodGeo, trackMat(mats.titaniumShell));
+    rodR.position.set(-0.018, -0.155, -0.028);
+    registerPartMesh(rodR, partKey, partMeshes, clickables);
+    knee.add(rodR);
+
+    // 2-DoF Ankle & Bipedal Foot Sole (bottom sits flush at y = 0.00m)
+    const ankle = new THREE.Group();
+    ankle.position.set(0, -0.285, 0);
+    knee.add(ankle);
+
+    const ankleJoint = new THREE.Mesh(
+      trackGeo(new THREE.SphereGeometry(0.026, 18, 14)),
       trackMat(mats.titaniumShell),
     );
-    shinLink.position.set(0, -0.15, 0);
-    registerPartMesh(shinLink, partKey, partMeshes, clickables);
-    knee.add(shinLink);
+    registerPartMesh(ankleJoint, partKey, partMeshes, clickables);
+    ankle.add(ankleJoint);
 
-    const footPlate = new THREE.Mesh(
-      trackGeo(new THREE.BoxGeometry(0.085, 0.032, 0.185)),
+    const footUpper = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(0.082, 0.018, 0.165)),
+      trackMat(mats.titaniumShell),
+    );
+    footUpper.position.set(0, -0.01, 0.032);
+    registerPartMesh(footUpper, partKey, partMeshes, clickables);
+    ankle.add(footUpper);
+
+    const footRubberSole = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(0.088, 0.014, 0.185)),
       trackMat(mats.rubberFoot),
     );
-    footPlate.position.set(0, -0.305, 0.035);
-    registerPartMesh(footPlate, partKey, partMeshes, clickables);
-    knee.add(footPlate);
+    footRubberSole.position.set(0, -0.023, 0.034);
+    registerPartMesh(footRubberSole, partKey, partMeshes, clickables);
+    ankle.add(footRubberSole);
 
-    return { thigh, knee };
+    return { thigh, knee, ankle };
   };
 
   const leftLeg = buildLeg(1, 'g1_leg_left');
@@ -698,6 +999,7 @@ export function buildG1Rig(): RobotRig {
     root,
     clickables,
     partMeshes,
+    lidarSpinner,
     lidarBeam,
     headlightMat: mats.headlightMat,
     explodeTargets,
@@ -712,8 +1014,10 @@ export function buildG1Rig(): RobotRig {
       forearmR: rightArm.forearm,
       thighL: leftLeg.thigh,
       kneeL: leftLeg.knee,
+      ankleL: leftLeg.ankle,
       thighR: rightLeg.thigh,
       kneeR: rightLeg.knee,
+      ankleR: rightLeg.ankle,
     },
     dispose: () => {
       geometries.forEach((g) => g.dispose());
@@ -748,7 +1052,11 @@ export function updateRobotKinematics(
 
   // LiDAR spin
   if (rig.lidarSpinner) {
-    rig.lidarSpinner.rotation.z += delta * 14;
+    if (modelId === 'g1-edu-01') {
+      rig.lidarSpinner.rotation.y += delta * 14;
+    } else {
+      rig.lidarSpinner.rotation.z += delta * 14;
+    }
   }
 
   const moveMag = Math.min(1, Math.hypot(velocity.vx, velocity.vy, velocity.vyaw));
@@ -793,7 +1101,6 @@ export function updateRobotKinematics(
       let thighTarget = THREE.MathUtils.degToRad((jointMap.get(`${code}_thigh`) ?? 42) - 42);
       let kneeTarget = THREE.MathUtils.degToRad((jointMap.get(`${code}_knee`) ?? -84) + 84);
 
-      // Base standing bent angles
       let baseThigh = 0.56;
       let baseKnee = -1.12;
 
@@ -825,7 +1132,6 @@ export function updateRobotKinematics(
         baseThigh = 0.62 + swing;
         baseKnee = -1.24 - lift;
       } else {
-        // Stand: respect joint slider manual override
         baseThigh += thighTarget * 0.7;
         baseKnee += kneeTarget * 0.7;
       }
@@ -838,47 +1144,94 @@ export function updateRobotKinematics(
     const g1 = rig.g1Parts;
     const jointMap = new Map(joints.map((j) => [j.partKey, j.currentAngleDeg]));
 
-    let bodyY = 0.68;
+    let bodyY = 0.675;
+    let bodyPitch = 0;
     let waistYaw = THREE.MathUtils.degToRad(jointMap.get('g1_waist') ?? 0);
-    let armLAngle = THREE.MathUtils.degToRad(jointMap.get('g1_arm_left') ?? 12) * 0.4;
-    let armRAngle = THREE.MathUtils.degToRad(jointMap.get('g1_arm_right') ?? 12) * 0.4;
-    let legLAngle = 0;
-    let kneeLAngle = 0;
-    let legRAngle = 0;
-    let kneeRAngle = 0;
+    let headYaw = 0;
+    let armLAngle = THREE.MathUtils.degToRad(jointMap.get('g1_arm_left') ?? 12) * 0.35;
+    let armRAngle = THREE.MathUtils.degToRad(jointMap.get('g1_arm_right') ?? 12) * 0.35;
+    let armLRoll = 0.09;
+    let armRRoll = -0.09;
+    let forearmL = -0.28;
+    let forearmR = -0.28;
+
+    // Slight athletic knee flexion for natural humanoid ready stance
+    let legLAngle = -0.14;
+    let kneeLAngle = 0.28;
+    let ankleLAngle = -0.14;
+    let legRAngle = -0.14;
+    let kneeRAngle = 0.28;
+    let ankleRAngle = -0.14;
 
     if (effectivePosture === 'crouch' || effectivePosture === 'estop') {
-      bodyY = 0.54;
-      legLAngle = -0.58;
-      kneeLAngle = 1.05;
-      legRAngle = -0.58;
-      kneeRAngle = 1.05;
+      bodyY = 0.50;
+      bodyPitch = 0.12;
+      legLAngle = -0.68;
+      kneeLAngle = 1.24;
+      ankleLAngle = -0.56;
+      legRAngle = -0.68;
+      kneeRAngle = 1.24;
+      ankleRAngle = -0.56;
+      armLAngle = -0.28;
+      armRAngle = -0.28;
+      forearmL = -0.65;
+      forearmR = -0.65;
     } else if (effectivePosture === 'greet') {
-      armRAngle = -1.9 + Math.sin(elapsed * 4.5) * 0.25;
-      g1.forearmR.rotation.x = damp(g1.forearmR.rotation.x, -0.75, 8);
+      armRAngle = -1.95 + Math.sin(elapsed * 4.5) * 0.16;
+      armRRoll = -0.35;
+      forearmR = -0.82 + Math.sin(elapsed * 5.2) * 0.22;
+      headYaw = -0.14;
+      waistYaw += 0.08;
+    } else if (effectivePosture === 'stretch') {
+      const wave = Math.sin(elapsed * 2.2);
+      waistYaw = wave * 0.28;
+      armLAngle = -0.75 + wave * 0.32;
+      armRAngle = -0.75 - wave * 0.32;
+      armLRoll = 0.36;
+      armRRoll = -0.36;
+      forearmL = -0.65;
+      forearmR = -0.65;
     } else if (effectivePosture === 'trot' || effectivePosture === 'climb') {
-      const freq = effectivePosture === 'climb' ? 4.2 : 5.6 + moveMag * 2.5;
-      const stride = Math.sin(elapsed * freq) * 0.38;
-      bodyY = 0.67 + Math.abs(Math.cos(elapsed * freq)) * 0.025;
-      legLAngle = stride;
-      legRAngle = -stride;
-      kneeLAngle = Math.max(0, -stride) * 0.9 + 0.15;
-      kneeRAngle = Math.max(0, stride) * 0.9 + 0.15;
-      armLAngle = -stride * 0.65;
-      armRAngle = stride * 0.65;
-      g1.forearmR.rotation.x = damp(g1.forearmR.rotation.x, -0.35, 8);
+      const freq = effectivePosture === 'climb' ? 4.2 : 5.8 + moveMag * 2.6;
+      const amp = effectivePosture === 'climb' ? 0.48 : 0.36 + moveMag * 0.14;
+      const stride = Math.sin(elapsed * freq) * amp;
+      bodyY = 0.665 + Math.abs(Math.cos(elapsed * freq)) * 0.028;
+      bodyPitch = effectivePosture === 'climb' ? 0.14 : 0.05 + velocity.vx * 0.06;
+      waistYaw += -stride * 0.22;
+
+      legLAngle = stride - 0.12;
+      kneeLAngle = Math.max(0.14, -stride * 0.95 + 0.32);
+      ankleLAngle = -(legLAngle + kneeLAngle) * 0.65;
+
+      legRAngle = -stride - 0.12;
+      kneeRAngle = Math.max(0.14, stride * 0.95 + 0.32);
+      ankleRAngle = -(legRAngle + kneeRAngle) * 0.65;
+
+      armLAngle = -stride * 0.72;
+      armRAngle = stride * 0.72;
+      forearmL = -0.48;
+      forearmR = -0.48;
     } else {
-      g1.forearmR.rotation.x = damp(g1.forearmR.rotation.x, -0.22, 8);
+      // Subtle heroic active balance micro-sway
+      bodyY = 0.675 + Math.sin(elapsed * 1.8) * 0.004;
+      headYaw = Math.sin(elapsed * 0.8) * 0.05;
     }
 
     rig.bodyGroup.position.y = damp(rig.bodyGroup.position.y, bodyY, 8);
+    rig.bodyGroup.rotation.x = damp(rig.bodyGroup.rotation.x, bodyPitch, 8);
     g1.waist.rotation.y = damp(g1.waist.rotation.y, waistYaw, 8);
+    g1.head.rotation.y = damp(g1.head.rotation.y, headYaw, 6);
     g1.armL.rotation.x = damp(g1.armL.rotation.x, armLAngle, 8);
+    g1.armL.rotation.z = damp(g1.armL.rotation.z, armLRoll, 8);
     g1.armR.rotation.x = damp(g1.armR.rotation.x, armRAngle, 8);
-    g1.forearmL.rotation.x = damp(g1.forearmL.rotation.x, -0.22, 8);
+    g1.armR.rotation.z = damp(g1.armR.rotation.z, armRRoll, 8);
+    g1.forearmL.rotation.x = damp(g1.forearmL.rotation.x, forearmL, 8);
+    g1.forearmR.rotation.x = damp(g1.forearmR.rotation.x, forearmR, 8);
     g1.thighL.rotation.x = damp(g1.thighL.rotation.x, legLAngle, 8);
     g1.kneeL.rotation.x = damp(g1.kneeL.rotation.x, kneeLAngle, 8);
+    g1.ankleL.rotation.x = damp(g1.ankleL.rotation.x, ankleLAngle, 8);
     g1.thighR.rotation.x = damp(g1.thighR.rotation.x, legRAngle, 8);
     g1.kneeR.rotation.x = damp(g1.kneeR.rotation.x, kneeRAngle, 8);
+    g1.ankleR.rotation.x = damp(g1.ankleR.rotation.x, ankleRAngle, 8);
   }
 }
