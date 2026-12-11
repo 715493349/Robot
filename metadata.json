@@ -1,0 +1,6 @@
+{
+  "name": "Unitree Console",
+  "description": "宇树机器人跨平台 3D 数字孪生与实时控制终端，支持 Go2 Pro 与 G1 关节参数检视、步态调度、硬件诊断与前后端分离架构。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
